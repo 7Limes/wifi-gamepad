@@ -3,10 +3,12 @@
 import argparse
 import asyncio
 import json
+import os
 import re
 import signal
 import ssl
 import subprocess
+import sys
 import time
 import unicodedata
 from dataclasses import dataclass
@@ -19,7 +21,12 @@ from evdev import AbsInfo, UInput, ecodes as e
 
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "static"
-CERTS = ROOT / "certs"
+if getattr(sys, "frozen", False):
+    # The packaged app's folder is replaced by updates, and a new certificate would make every
+    # device show its warning again.
+    CERTS = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "wifi-gamepad/certs"
+else:
+    CERTS = ROOT / "certs"
 
 # Bit order of the button mask. Must match BUTTONS in static/app.js, which decides what each
 # one does. install-dolphin-profiles.sh connects them to Dolphin's emulated Wii Remote.
@@ -326,7 +333,7 @@ def ensure_cert():
         check = ["openssl", "x509", "-checkend", "86400", "-noout", "-in", str(cert)]
         if subprocess.run(check, capture_output=True).returncode == 0:
             return cert, key
-    CERTS.mkdir(mode=0o700, exist_ok=True)
+    CERTS.mkdir(mode=0o700, parents=True, exist_ok=True)
     subprocess.run(
         ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
          "-nodes", "-days", "800", "-subj", "/CN=Wi-Fi Gamepad",

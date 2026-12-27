@@ -11,9 +11,27 @@ Wii Remote. There are three layouts:
 Choosing a layout plugs in or unplugs the Classic Controller by itself, even while a game is running,
 so nothing needs changing in Dolphin. Mario Kart Wii doesn't allow that during a race, though.
 
+## Installing
+
+Download `wifi-gamepad-linux-x86_64.tar.gz` from the
+[latest release](https://github.com/7Limes/wifi-gamepad/releases/latest), extract it, and run
+`./wifi-gamepad` in the folder. It needs a desktop with glibc 2.35 or newer (Ubuntu 22.04, Mint 21,
+Debian 12, Fedora 36). To update, replace the folder.
+
+Or run it from source with [uv](https://docs.astral.sh/uv/): `uv run gui.py`. `packaging/build.sh`
+builds the download.
+
 ## One-time setup
 
-1. Let devices through the firewall (replace `wlp2s0` if your Wi-Fi adapter differs):
+1. Allow creating gamepads. Skip this if you have Steam installed, which already does it.
+
+   ```sh
+   echo 'KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"' |
+     sudo tee /etc/udev/rules.d/60-wifi-gamepad.rules
+   sudo udevadm control --reload && sudo udevadm trigger /dev/uinput
+   ```
+
+2. Let devices through the firewall (replace `wlp2s0` if your Wi-Fi adapter differs):
 
    ```sh
    sudo ufw allow in on wlp2s0 to any port 8080,8443 proto tcp   # the gamepad page
@@ -21,20 +39,16 @@ so nothing needs changing in Dolphin. Mario Kart Wii doesn't allow that during a
    sudo ufw allow in on wlp2s0 to any port 53                    # hotspot: DNS
    ```
 
-2. With Dolphin closed, run `./install-dolphin-profiles.sh`. It adds a controller profile for each
+3. With Dolphin closed, run `./install-dolphin-profiles.sh`. It adds a controller profile for each
    gamepad and updates any players that already use one. Run it again after updating this app.
 
-3. The first time only: start the server (`uv run gui.py`, then *Start server*), **then** open
+4. The first time only: open the app and click *Start server*, **then** open
    Dolphin → Controllers. For each player, set Wii Remote N to *Emulated Wii Remote*, click
    *Configure*, and load the matching `Phone Gamepad N` profile.
 
 ## Playing
 
-```sh
-uv run gui.py
-```
-
-1. Click **Turn on hotspot**, or skip this if the devices share your normal Wi-Fi. Scan the code to
+1. Open the app and click **Turn on hotspot**, or skip this if the devices share your normal Wi-Fi. Scan the code to
    join it.
 2. Click **Start server** before opening Dolphin. Scan its code to open the gamepad.
 
@@ -50,7 +64,7 @@ The light on each row blinks when that device presses a button or moves its stic
 In the window, drag a device to change which player it is, or click its ✕ to disconnect it. A
 disconnected device stays out until its user taps a start button again.
 
-To run without a window, use `./hotspot.sh start`, `uv run server.py` and `./hotspot.sh stop`.
+To run from source without a window, use `./hotspot.sh start`, `uv run server.py` and `./hotspot.sh stop`.
 
 ## Device tips
 
@@ -68,8 +82,12 @@ To run without a window, use `./hotspot.sh start`, `uv run server.py` and `./hot
   back*. Center is however you were holding the device when you closed Settings; tap **Recenter** to
   reset it.
 - In the Wii Remote layout, **Motion** sends the device's real tilt and shakes. It also needs the secure page.
-- Can't see the hotspot? Turn it off, then run `BAND=bg ./hotspot.sh start` to switch it to 2.4 GHz. The window
-  keeps using that until you run it with `BAND=a`.
+- Can't see the hotspot? Turn it off, switch it to 2.4 GHz with the command below, and turn it on
+  again. To go back to 5 GHz, use `band a` and `channel 36`.
+
+  ```sh
+  nmcli connection modify wifi-gamepad wifi.band bg wifi.channel 6
+  ```
 
 A device that locks or loses signal has its buttons released within 1.5 seconds, and it gets the same
 player number when it returns. After 10 seconds its slot can go to a new device if all are taken.
