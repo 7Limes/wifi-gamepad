@@ -16,10 +16,11 @@
   <p id="notice" role="status" hidden></p>
   <label id="nickname-field">Nickname
     <input id="nickname" maxlength="24" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="done"></label>
-  <button id="start-tilt" class="primary" hidden>Tilt to steer</button>
-  <button id="start-touch">Thumbstick</button>
+  <button id="start-tilt" class="primary" hidden>Mario Kart: tilt to steer</button>
+  <button id="start-touch">Mario Kart: thumbstick</button>
+  <button id="start-remote">Wii Remote</button>
   <section id="tilt-setup" hidden>
-    <a id="secure-link" class="primary">Set up tilt steering</a>
+    <a id="secure-link" class="primary">Set up motion controls</a>
     <p>Your browser will warn that the connection isn't private, because the laptop made its own certificate. To continue:</p>
     <p><b>iPhone:</b> Show Details, then “visit this website”.<br>
        <b>Android:</b> Advanced, then “Proceed”.</p>
@@ -31,34 +32,46 @@
   <header>
     <span id="player">…</span>
     <button id="toggle-tilt" aria-pressed="false">Tilt</button>
-    <button id="toggle-gas" aria-pressed="false">Auto A</button>
+    <button id="toggle-gas" aria-pressed="false">Auto go</button>
     <button id="open-settings">Settings</button>
     <button id="recenter" hidden>Recenter</button>
   </header>
 
-  <div class="btn small" data-btn="z">Z</div>
-  <div class="btn small" data-btn="y">Y</div>
-  <div class="btn small" data-btn="start">Start</div>
+  <div id="kart">
+    <div class="btn small" data-btn="home"><svg viewBox="0 0 24 24" role="img" aria-label="Home"><path d="M12 3 2 12h3v8h5v-5h4v5h5v-8h3z"/></svg></div>
+    <div class="btn small" data-btn="plus"><svg viewBox="0 0 24 24" role="img" aria-label="Pause"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg></div>
 
-  <div id="stick-zone"><div id="stick"><div id="knob"></div></div></div>
-  <div id="dpad">
-    <i data-dir="up"></i><i data-dir="down"></i><i data-dir="left"></i><i data-dir="right"></i>
-    <span>Tricks</span>
+    <div id="stick-zone"><div id="stick"><div id="knob"></div></div></div>
+    <div class="dpad"><i data-dir="up"></i><i data-dir="down"></i><i data-dir="left"></i><i data-dir="right"></i>
+      <span>Tricks</span></div>
+
+    <div class="btn" data-btn="go">Go</div>
+    <div class="btn" data-btn="brake">Brake</div>
+    <div class="btn" data-btn="look">Look</div>
+    <div class="btn" data-btn="item">Item</div>
+    <div class="btn" data-btn="drift">Drift</div>
+
+    <div id="wheel"><div id="wheel-mark"></div></div>
   </div>
 
-  <div class="btn" data-btn="a">A<small>Go</small></div>
-  <div class="btn" data-btn="b">B<small>Brake</small></div>
-  <div class="btn" data-btn="x">X<small>Look</small></div>
-  <div class="btn" data-btn="l">L<small>Item</small></div>
-  <div class="btn" data-btn="r">R<small>Drift</small></div>
-
-  <div id="wheel"><div id="wheel-mark"></div></div>
+  <div id="remote">
+    <div class="dpad"><i data-dir="up"></i><i data-dir="down"></i><i data-dir="left"></i><i data-dir="right"></i></div>
+    <div class="row"><div class="btn" data-btn="a">A</div><div class="btn" data-btn="b">B</div></div>
+    <div class="row system">
+      <div class="btn" data-btn="minus">−</div>
+      <div class="btn" data-btn="home"><svg viewBox="0 0 24 24" role="img" aria-label="Home"><path d="M12 3 2 12h3v8h5v-5h4v5h5v-8h3z"/></svg></div>
+      <div class="btn" data-btn="plus">+</div>
+    </div>
+    <div class="btn" data-btn="1">1</div>
+    <div class="btn" data-btn="2">2</div>
+    <div id="lights"><i></i><i></i><i></i><i></i></div>
+  </div>
 
   <dialog id="settings">
     <label>Full tilt at <output id="range-value"></output>
       <input id="range" type="range" min="15" max="70" step="5"></label>
-    <label><input id="pitch" type="checkbox"> Tilt forward and back for stick up and down</label>
-    <label><input id="shake" type="checkbox"> Flick device to do tricks (D-pad up)</label>
+    <label><input id="pitch" type="checkbox"> Lean forward and back for stick up and down</label>
+    <label><input id="shake" type="checkbox"> Flick device to do tricks</label>
     <label><input id="invert" type="checkbox"> Reverse left and right tilt</label>
     <button id="close-settings">Done</button>
   </dialog>

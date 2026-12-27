@@ -21,21 +21,24 @@ ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "static"
 CERTS = ROOT / "certs"
 
-# Bit order of the button mask. Must match BUTTONS in static/app.js.
+# Bit order of the button mask. Must match BUTTONS in static/app.js, which decides what each
+# one does. install-dolphin-profiles.sh connects them to Dolphin's emulated Wii Remote.
 BUTTONS = [
-    e.BTN_SOUTH,  # A
-    e.BTN_EAST,  # B
-    e.BTN_NORTH,  # X
-    e.BTN_WEST,  # Y
-    e.BTN_TR2,  # Z
-    e.BTN_TL,  # L
-    e.BTN_TR,  # R
+    e.BTN_SOUTH,
+    e.BTN_EAST,
+    e.BTN_NORTH,
+    e.BTN_WEST,
     e.BTN_START,
+    e.BTN_SELECT,  # not BTN_MODE as well, because Steam reacts to that
+    e.BTN_TL,
+    e.BTN_TR,
     e.BTN_DPAD_UP,
     e.BTN_DPAD_DOWN,
     e.BTN_DPAD_LEFT,
     e.BTN_DPAD_RIGHT,
+    e.BTN_THUMBL,  # held while the layout needs a Classic Controller plugged into the remote
 ]
+CLASSIC = 1 << BUTTONS.index(e.BTN_THUMBL)
 AXIS_MAX = 32767
 NEUTRAL = (0, 0, 0)
 NOTICEABLE = AXIS_MAX * 0.05  # smaller stick changes, like a hand's tremor, aren't reported
@@ -112,8 +115,9 @@ class Slot:
         self.state = state
 
     def release(self):
-        self.apply(NEUTRAL)
-        self.reported = NEUTRAL
+        """Let go of everything, but don't unplug the Classic Controller in the middle of a game."""
+        self.apply((self.state[0] & CLASSIC, 0, 0))
+        self.reported = self.state
 
     def has_news(self):
         """Whether a button or the stick has noticeably changed since this last said so."""

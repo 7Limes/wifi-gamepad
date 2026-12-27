@@ -2,8 +2,18 @@
 
 const HTTPS_PORT = 8443;
 // Bit order of the button mask. Must match BUTTONS in server.py.
-const BUTTONS = ["a", "b", "x", "y", "z", "l", "r", "start", "up", "down", "left", "right"];
+const BUTTONS = ["south", "east", "north", "west", "start", "select", "tl", "tr",
+  "up", "down", "left", "right", "classic"];
+// What each layout's buttons press. install-dolphin-profiles.sh has the other half: Dolphin
+// sees a Classic Controller while "classic" is held, and a plain Wii Remote otherwise.
+const DPAD = { up: "up", down: "down", left: "left", right: "right" };
+const REMOTE = { a: "south", b: "east", 1: "north", 2: "west", plus: "start", minus: "select",
+  shake: "tl", home: "tr", ...DPAD };
+const KART = { go: "south", brake: "east", look: "north", item: "tl", drift: "tr", plus: "start",
+  home: "select", ...DPAD };
 const AXIS_MAX = 32767;
+const AXIS_DEGREES = 90; // tilt of the Wii Remote at AXIS_MAX
+const PULSE_MS = 150; // how long a flick lasts, which is long enough for games to notice
 const TILT_DEADZONE = 2; // degrees
 const SHAKE_THRESHOLD = 14; // m/s², gravity excluded
 const KICKED = -1; // must match KICKED in server.py
@@ -72,9 +82,11 @@ $("nickname").oninput = () => {
 $("nickname").onkeydown = (event) => { if (event.key === "Enter") event.target.blur(); };
 
 // ---- Input state ----
-let tilt = false, tiltX = 0, tiltY = 0, stickX = 0, stickY = 0;
+let tilt = false, tiltX = 0, tiltY = 0, stickX = 0, stickY = 0; // -1 to 1
+let roll = 0, pitch = 0; // the device's own angles in degrees, for the Wii Remote layout
 let levelPitch = null; // forward/back angle that counts as centred; null = use the next reading
 let gasLock = false, shakeUntil = 0;
+let remote = false; // showing the Wii Remote layout rather than a Mario Kart one
 let pressed = new Set();
 // Tilt almost never leaves the stick perfectly centred, which gets in the D-pad's way in
 // menus. So using the D-pad while not driving centres the stick until driving resumes.
@@ -82,24 +94,32 @@ let menuMode = false, drivingSince = null;
 
 function updateMenuMode(dpadStarted = false) {
   const now = performance.now();
-  const driving = gasLock || ["a", "b", "r"].some((name) => pressed.has(name));
+  const driving = gasLock || ["go", "brake", "drift"].some((name) => pressed.has(name));
   drivingSince = driving ? drivingSince ?? now : null;
-  if (!tilt) menuMode = false;
+  if (remote || !tilt) menuMode = false;
   else if (!driving && dpadStarted) menuMode = true;
   // A short press is a menu choice; a longer one means the race is on.
   else if (driving && now - drivingSince > RESUME_STEERING_MS) menuMode = false;
   stage.classList.toggle("menu", menuMode);
 }
 
+/** How far the axes are pushed, from -1 to 1. A Wii Remote's are its roll and pitch. */
+function axes() {
+  if (remote) return tilt ? [roll / AXIS_DEGREES, pitch / AXIS_DEGREES] : [0, 0];
+  if (!tilt) return [stickX, stickY];
+  return menuMode ? [0, 0] : [tiltX, tiltY];
+}
+
 function currentState() {
-  let mask = 0;
-  BUTTONS.forEach((name, bit) => {
-    const on = pressed.has(name) || (name === "a" && gasLock)
-      || (name === "up" && performance.now() < shakeUntil);
-    if (on) mask |= 1 << bit;
-  });
-  const [x, y] = !tilt ? [stickX, stickY] : menuMode ? [0, 0] : [tiltX, tiltY];
-  return `${mask},${Math.round(x * AXIS_MAX)},${Math.round(y * AXIS_MAX)}`;
+  const map = remote ? REMOTE : KART;
+  const held = new Set([...pressed].map((name) => map[name]));
+  if (performance.now() < shakeUntil) held.add(remote ? map.shake : map.up);
+  if (!remote) {
+    held.add("classic");
+    if (gasLock) held.add(map.go);
+  }
+  const mask = BUTTONS.reduce((sum, name, bit) => sum | (held.has(name) << bit), 0);
+  return [mask, ...axes().map((v) => Math.round(Math.max(-1, Math.min(1, v)) * AXIS_MAX))].join();
 }
 
 // ---- Connection: WebSocket, or POST requests where the browser refuses it ----
@@ -117,6 +137,7 @@ function showPlayer(number) {
   lastReply = performance.now();
   $("player").textContent = number > 0 ? `Player ${number}` : "All slots taken";
   $("player").classList.toggle("bad", number <= 0);
+  [...$("lights").children].forEach((light, index) => light.classList.toggle("on", index === number - 1));
 }
 
 function showOffline() {
@@ -198,7 +219,7 @@ function tick() {
   send(now - lastSentAt > HEARTBEAT_MS);
 }
 
-// ---- Layout: keep the pad physically landscape even if the browser rotates ----
+// ---- Layout: keep the pad the same way up in your hands even if the browser rotates ----
 let heldAngle = 0, turn = 0, hitAreas = [];
 const mod360 = (n) => ((n % 360) + 360) % 360;
 const screenAngle = () => mod360(window.orientation ?? screen.orientation?.angle ?? 0);
@@ -207,17 +228,17 @@ function layout() {
   turn = mod360(heldAngle - screenAngle());
   const sideways = turn % 180 !== 0;
   const width = sideways ? innerHeight : innerWidth, height = sideways ? innerWidth : innerHeight;
-  // Cap the unit by width so controls never overlap on squarer screens.
+  // Cap the unit both ways so controls never overlap, whatever the screen's shape.
   stage.style.width = `${width}px`;
   stage.style.height = `${height}px`;
   stage.style.transform = `translate(-50%,-50%) rotate(${turn}deg)`;
-  const unit = Math.min(height / 100, width / 178);
+  const unit = remote ? Math.min(width / 100, height / 178) : Math.min(height / 100, width / 178);
   stage.style.setProperty("--u", `${unit}px`);
-  hitAreas = [...document.querySelectorAll(".btn"), $("dpad")].map((el) => {
+  hitAreas = [...$(remote ? "remote" : "kart").querySelectorAll(".btn,.dpad")].map((el) => {
     const box = el.getBoundingClientRect(), r = box.width / 2;
     // Areas are larger than they look, so a thumb between two buttons presses both. The
-    // extra is capped so the big A button doesn't reach into B.
-    const reach = r + Math.min(r * 0.3, 4.5 * unit);
+    // extra is capped so big buttons don't reach into their neighbours.
+    const reach = r + Math.min(r * 0.3, (remote ? 2 : 4.5) * unit);
     return { name: el.dataset.btn, x: box.x + r, y: box.y + r, r, reach };
   });
 }
@@ -247,7 +268,7 @@ function updateTouches() {
       const distance = Math.hypot(p.x - area.x, p.y - area.y);
       if (area.name) {
         if (distance < area.reach) next.add(area.name);
-      } else if (distance < area.r * 1.3 && distance > area.r * 0.2) {
+      } else if (distance < (remote ? area.reach : area.r * 1.3) && distance > area.r * 0.2) {
         const [x, y] = toStage(p.x - area.x, p.y - area.y).map((v) => v / distance);
         if (x > 0.5) next.add("right");
         if (x < -0.5) next.add("left");
@@ -257,8 +278,8 @@ function updateTouches() {
     }
   }
   if ([...next].some((name) => !pressed.has(name))) navigator.vibrate?.(8);
-  // Only a new press counts: letting go of A just before the D-pad mustn't stop steering.
-  const dpadStarted = ["up", "down", "left", "right"].some((name) => next.has(name) && !pressed.has(name));
+  // Only a new press counts: letting go of Go just before the D-pad mustn't stop steering.
+  const dpadStarted = Object.keys(DPAD).some((name) => next.has(name) && !pressed.has(name));
   pressed = next;
   updateMenuMode(dpadStarted);
   for (const el of document.querySelectorAll("[data-btn],[data-dir]")) {
@@ -282,7 +303,7 @@ const isControl = (target) => target.closest?.("button,dialog");
 stage.addEventListener("pointerdown", (event) => {
   if (isControl(event.target)) return;
   const stickBusy = [...pointers.values()].some((p) => p.stick);
-  const stick = !tilt && !stickBusy && !!event.target.closest("#stick-zone");
+  const stick = !remote && !tilt && !stickBusy && !!event.target.closest("#stick-zone");
   if (stick) moveStickTo(event.clientX, event.clientY);
   pointers.set(event.pointerId, {
     x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY, stick,
@@ -340,37 +361,40 @@ function onOrientation({ beta, gamma }) {
   // Which way is up, in the device's own axes (x right, y toward the top edge).
   const upX = -Math.cos(beta * rad) * Math.sin(gamma * rad);
   const upY = Math.sin(beta * rad);
-  // How far the pad's right-hand side dips below level. This works whether the device
-  // is held upright like a wheel or lying flat.
+  // The same, along the pad: how far its right-hand side and its top edge point up, and
+  // how far its face does. This works whether it's held upright like a wheel or lying flat.
   const held = heldAngle * rad;
   const rise = Math.cos(held) * upX - Math.sin(held) * upY;
-  const degrees = -Math.asin(Math.max(-1, Math.min(1, rise))) / rad * (settings.invert ? -1 : 1);
-  tiltX = tiltAmount(degrees);
-
-  if (settings.pitch) {
-    // Lean of the pad's top edge: 0 lying flat, 90 upright. On its side the device has no
-    // meaningful lean, so keep the last value there.
-    const lift = Math.sin(held) * upX + Math.cos(held) * upY;
-    const facing = Math.cos(beta * rad) * Math.cos(gamma * rad);
-    if (Math.hypot(lift, facing) > 0.2) {
-      const pitch = Math.atan2(lift, facing) / rad;
-      levelPitch ??= pitch;
-      // Top edge away from you pushes the stick up (negative), toward you pulls it down.
-      tiltY = tiltAmount(mod360(pitch - levelPitch + 180) - 180);
-    }
-    const length = Math.hypot(tiltX, tiltY);
-    if (length > 1) { tiltX /= length; tiltY /= length; }
+  const lift = Math.sin(held) * upX + Math.cos(held) * upY;
+  const facing = Math.cos(beta * rad) * Math.cos(gamma * rad);
+  const slope = (up) => Math.asin(Math.max(-1, Math.min(1, up))) / rad;
+  if (remote) {
+    roll = Math.atan2(-rise, facing) / rad;
+    pitch = slope(lift);
+    return send();
   }
+
+  tiltX = tiltAmount(-slope(rise) * (settings.invert ? -1 : 1));
+  // Lean of the pad's top edge: 0 lying flat, 90 upright. On its side the device has no
+  // meaningful lean, so keep the last value there.
+  if (settings.pitch && Math.hypot(lift, facing) > 0.2) {
+    const lean = Math.atan2(lift, facing) / rad;
+    levelPitch ??= lean;
+    // Top edge away from you pushes the stick up (negative), toward you pulls it down.
+    tiltY = tiltAmount(mod360(lean - levelPitch + 180) - 180);
+  }
+  const length = Math.hypot(tiltX, tiltY);
+  if (length > 1) { tiltX /= length; tiltY /= length; }
   $("wheel-mark").style.left = `${50 + tiltX * 50}%`;
   $("wheel-mark").style.transform = `translateY(${tiltY * 100}%)`;
   send();
 }
 
 function onMotion({ acceleration: a }) {
-  if (!settings.shake || !a || a.x === null) return;
+  if (!(remote || settings.shake) || !a || a.x === null) return;
   const now = performance.now();
-  if (Math.hypot(a.x, a.y, a.z) > SHAKE_THRESHOLD && now > shakeUntil + 300) {
-    shakeUntil = now + 150;
+  if (Math.hypot(a.x, a.y, a.z) > SHAKE_THRESHOLD && now > shakeUntil + PULSE_MS) {
+    shakeUntil = now + PULSE_MS;
     send();
   }
 }
@@ -397,12 +421,12 @@ function toast(text) {
 function recenter() {
   levelPitch = null;
   tiltY = 0;
-  $("recenter").hidden = !(tilt && settings.pitch);
+  $("recenter").hidden = remote || !(tilt && settings.pitch);
 }
 
 function setTilt(on) {
   tilt = on;
-  tiltX = 0;
+  tiltX = roll = pitch = 0;
   recenter();
   stage.classList.toggle("tilt", on);
   $("toggle-tilt").setAttribute("aria-pressed", on);
@@ -411,7 +435,7 @@ function setTilt(on) {
 }
 
 async function enableTilt(permission) {
-  if (!isSecureContext) return toast("Reload and choose “Set up tilt steering” to use tilt.");
+  if (!isSecureContext) return toast("Reload and choose “Set up motion controls” first.");
   const granted = await permission;
   gotOrientation = false;
   removeEventListener("deviceorientation", onOrientation);
@@ -434,19 +458,33 @@ async function keepAwake() {
   try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
 }
 
-async function lockLandscape() {
+async function lockOrientation() {
   if (!screen.orientation?.lock) return; // iPhones: layout() compensates instead
   try {
     await document.documentElement.requestFullscreen({ navigationUI: "hide" });
     const type = screen.orientation.type;
-    await screen.orientation.lock(type.startsWith("landscape") ? type : "landscape-primary");
+    const shape = remote ? "portrait" : "landscape";
+    await screen.orientation.lock(type.startsWith(shape) ? type : `${shape}-primary`);
   } catch {}
 }
 
-async function start(withTilt) {
+/** Which way up the device is held: as it is now, or turned to suit the layout. */
+function naturalHold() {
+  // The window size can lag behind while entering fullscreen or rotating, so prefer
+  // the reported orientation.
+  const type = screen.orientation?.type, angle = screenAngle();
+  const landscape = type ? type.startsWith("landscape") : innerWidth > innerHeight;
+  if (!remote) return mod360(angle + (landscape ? 0 : 90));
+  // Phones are upright at 0. Tablets and computers may not be, so leave those as they are.
+  const phone = landscape === (angle % 180 !== 0);
+  return phone ? 0 : angle;
+}
+
+async function start(asRemote, withTilt) {
+  remote = asRemote;
   // Both need the tap that started this, so begin them before awaiting anything.
   const permission = withTilt ? requestMotion() : null;
-  const locked = lockLandscape();
+  const locked = lockOrientation();
   keepAwake();
   await locked;
   $("start").hidden = true;
@@ -454,11 +492,10 @@ async function start(withTilt) {
   stage.hidden = false;
   document.body.classList.add("playing");
   scrollTo(0, 0);
-  // The window size can lag behind while entering fullscreen or rotating, so prefer
-  // the reported orientation.
-  const type = screen.orientation?.type;
-  const landscape = type ? type.startsWith("landscape") : innerWidth > innerHeight;
-  heldAngle = mod360(screenAngle() + (landscape ? 0 : 90));
+  heldAngle = naturalHold();
+  stage.classList.toggle("remote", remote);
+  $("toggle-tilt").textContent = remote ? "Motion" : "Tilt";
+  $("toggle-gas").hidden = $("open-settings").hidden = remote;
   setTilt(false);
   playing = joining = true;
   connect();
@@ -488,7 +525,7 @@ addEventListener("resize", () => { if (!stage.hidden) { layout(); releaseAll(); 
 addEventListener("orientationchange", () => setTimeout(() => { if (!stage.hidden) layout(); }, 300));
 document.addEventListener("visibilitychange", () => {
   if (stage.hidden) return;
-  if (document.hidden) { releaseAll(); setGasLock(false); tiltX = tiltY = 0; send(true); }
+  if (document.hidden) { releaseAll(); setGasLock(false); tiltX = tiltY = roll = pitch = 0; send(true); }
   else keepAwake();
 });
 
@@ -520,5 +557,6 @@ $("start-tilt").hidden = !isSecureContext;
 $("tilt-setup").hidden = isSecureContext;
 $("iphone-tip").hidden = !/iPhone/.test(navigator.userAgent);
 updateSecureLink();
-$("start-tilt").onclick = () => start(true);
-$("start-touch").onclick = () => start(false);
+$("start-tilt").onclick = () => start(false, true);
+$("start-touch").onclick = () => start(false, false);
+$("start-remote").onclick = () => start(true, isSecureContext);
