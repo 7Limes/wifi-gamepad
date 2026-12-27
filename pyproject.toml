@@ -1,0 +1,6 @@
+[project]
+name = "wifi-gamepad"
+version = "0.1.0"
+description = "Use phones as gamepads over Wi-Fi"
+requires-python = ">=3.12"
+dependencies = ["aiohttp>=3.10", "evdev>=1.7", "segno>=1.6"]

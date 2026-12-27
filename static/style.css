@@ -1,0 +1,82 @@
+:root { --bg:#14161c; --panel:#232732; --line:#3a4050; --text:#e9ecf3; --dim:#9aa3b5; --accent:#38b6a5; }
+* { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+[hidden] { display:none !important; }
+html, body { margin:0; height:100%; background:var(--bg); color:var(--text);
+  font:16px/1.45 system-ui,sans-serif; }
+body.playing { position:fixed; inset:0; overflow:hidden; touch-action:none; overscroll-behavior:none;
+  -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; }
+button, .primary { font:inherit; color:var(--text); background:var(--panel); border:1px solid var(--line);
+  border-radius:10px; }
+
+#start { max-width:26rem; margin:auto; padding:2rem 1.25rem; display:grid; gap:1rem; }
+#start h1 { margin:0; font-size:1.6rem; }
+#start p { margin:.75rem 0 0; color:var(--dim); }
+#start button, #start .primary { display:block; width:100%; padding:1rem; text-align:center;
+  text-decoration:none; font-weight:600; font-size:1.1rem; border-radius:10px; }
+.primary { background:var(--accent) !important; color:#06201c !important; border-color:transparent; }
+
+/* The stage is always landscape: app.js sizes it, rotates it, and sets --u to 1% of its height. */
+#stage { position:fixed; left:50%; top:50%; font-size:calc(5*var(--u)); }
+header { position:absolute; left:calc(8*var(--u)); top:calc(3*var(--u)); display:flex; gap:calc(2*var(--u)); }
+header > * { height:calc(11*var(--u)); padding:0 calc(3*var(--u)); display:flex; align-items:center;
+  font-size:calc(4.6*var(--u)); white-space:nowrap; }
+#player { font-weight:700; color:var(--accent); }
+#player.bad { color:#ff8f7a; }
+[aria-pressed=true] { background:var(--accent); color:#06201c; border-color:transparent; }
+
+/* --r: radius. --x: distance of the centre from the --side edge. --y: from the bottom. */
+.btn { position:absolute; width:calc(2*var(--r)*var(--u)); height:calc(2*var(--r)*var(--u));
+  bottom:calc((var(--y) - var(--r))*var(--u)); right:calc((var(--x) - var(--r))*var(--u));
+  border-radius:50%; background:var(--panel); border:2px solid var(--line);
+  display:flex; flex-direction:column; align-items:center; justify-content:center;
+  font-weight:700; font-size:calc(7*var(--u)); line-height:1.1; }
+.btn small { font-size:calc(3.6*var(--u)); font-weight:500; opacity:.75; }
+.btn.on { filter:brightness(1.6); transform:scale(.94); }
+.btn.small { --r:6; --y:91; font-size:calc(4*var(--u)); }
+[data-btn=start] { --x:14; }
+[data-btn=y] { --x:30; }
+[data-btn=z] { --x:45; }
+[data-btn=a] { --r:23; --x:29; --y:29; background:#157a5e; border-color:#24a481; }
+[data-btn=b] { --r:11; --x:17; --y:69; background:#9c2f35; border-color:#c94c52; }
+[data-btn=l] { --r:12; --x:47; --y:70; }
+[data-btn=r] { --r:14; --x:68; --y:22; background:#2f559c; border-color:#4c78c9; }
+[data-btn=x] { --r:8;  --x:76; --y:54; }
+
+#stick-zone { position:absolute; left:0; bottom:0; width:calc(64*var(--u)); height:calc(84*var(--u)); }
+#stick { position:absolute; left:calc(12*var(--u)); bottom:calc(12*var(--u));
+  width:calc(44*var(--u)); height:calc(44*var(--u)); border-radius:50%; border:2px solid var(--line); }
+#knob { position:absolute; left:25%; top:25%; width:50%; height:50%; border-radius:50%; background:#59617a; }
+
+#dpad { position:absolute; --s:28; left:calc(65*var(--u)); bottom:calc(52*var(--u));
+  width:calc(var(--s)*var(--u)); height:calc(var(--s)*var(--u)); }
+#dpad i { position:absolute; width:34%; height:34%; background:var(--panel); border:2px solid var(--line); border-radius:18%; }
+#dpad i.on { background:var(--accent); }
+[data-dir=up] { left:33%; top:0; } [data-dir=down] { left:33%; bottom:0; }
+[data-dir=left] { left:0; top:33%; } [data-dir=right] { right:0; top:33%; }
+#dpad span { position:absolute; left:0; right:0; top:100%; text-align:center; color:var(--dim); font-size:calc(3.6*var(--u)); }
+
+#wheel { display:none; position:absolute; left:50%; bottom:calc(5*var(--u)); width:calc(36*var(--u));
+  height:calc(3*var(--u)); margin-left:calc(-18*var(--u)); background:var(--panel); border-radius:9px; }
+#wheel-mark { position:absolute; left:50%; top:-40%; width:calc(3*var(--u)); height:180%;
+  margin-left:calc(-1.5*var(--u)); background:var(--accent); border-radius:9px; }
+
+/* With tilt steering the left thumb is free, so drift, item and tricks move there. */
+.tilt #stick-zone { display:none; }
+.tilt #wheel { display:block; }
+.menu #wheel { opacity:.3; }
+.tilt #dpad { --s:42; left:calc(54*var(--u)); bottom:calc(31*var(--u)); }
+.tilt #dpad span { display:none; }
+.tilt [data-btn=r], .tilt [data-btn=l] { right:auto; left:calc((var(--x) - var(--r))*var(--u)); }
+.tilt [data-btn=r] { --r:21; --x:28; --y:26; }
+.tilt [data-btn=l] { --r:14; --x:28; --y:66; }
+.tilt [data-btn=x] { --x:50; --y:70; }
+
+#settings { position:absolute; margin:auto; inset:0; width:min(90%,calc(120*var(--u))); height:fit-content; color:var(--text);
+  background:#1b1e27; border:1px solid var(--line); border-radius:14px; padding:calc(5*var(--u));
+  z-index:2; touch-action:auto; }
+#settings[open] { display:grid; gap:calc(4*var(--u)); }
+#settings input[type=range] { width:100%; accent-color:var(--accent); }
+#settings input[type=checkbox] { width:1.2em; height:1.2em; vertical-align:middle; accent-color:var(--accent); }
+#settings button { padding:calc(3*var(--u)); }
+#toast { position:absolute; left:50%; top:calc(18*var(--u)); transform:translateX(-50%); padding:calc(3*var(--u)) calc(5*var(--u));
+  background:#1b1e27; border:1px solid var(--line); border-radius:10px; z-index:3; }

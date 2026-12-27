@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#14161c">
+<title>Wi-Fi Gamepad</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main id="start">
+  <h1>Wi-Fi Gamepad</h1>
+  <button id="start-tilt" class="primary" hidden>Tilt to steer</button>
+  <button id="start-touch">Thumbstick</button>
+  <section id="tilt-setup" hidden>
+    <a id="secure-link" class="primary">Set up tilt steering</a>
+    <p>Your browser will warn that the connection isn't private, because the laptop made its own certificate. To continue:</p>
+    <p><b>iPhone:</b> Show Details, then “visit this website”.<br>
+       <b>Android:</b> Advanced, then “Proceed”.</p>
+  </section>
+  <p id="iphone-tip" hidden>Turn on Portrait Orientation Lock in Control Center so the screen doesn't rotate while you steer.</p>
+</main>
+
+<div id="stage" hidden>
+  <header>
+    <span id="player">…</span>
+    <button id="toggle-tilt" aria-pressed="false">Tilt</button>
+    <button id="toggle-gas" aria-pressed="false">Auto A</button>
+    <button id="open-settings">Settings</button>
+    <button id="recenter" hidden>Recenter</button>
+  </header>
+
+  <div class="btn small" data-btn="z">Z</div>
+  <div class="btn small" data-btn="y">Y</div>
+  <div class="btn small" data-btn="start">Start</div>
+
+  <div id="stick-zone"><div id="stick"><div id="knob"></div></div></div>
+  <div id="dpad">
+    <i data-dir="up"></i><i data-dir="down"></i><i data-dir="left"></i><i data-dir="right"></i>
+    <span>Tricks</span>
+  </div>
+
+  <div class="btn" data-btn="a">A<small>Go</small></div>
+  <div class="btn" data-btn="b">B<small>Brake</small></div>
+  <div class="btn" data-btn="x">X<small>Look</small></div>
+  <div class="btn" data-btn="l">L<small>Item</small></div>
+  <div class="btn" data-btn="r">R<small>Drift</small></div>
+
+  <div id="wheel"><div id="wheel-mark"></div></div>
+
+  <dialog id="settings">
+    <label>Full tilt at <output id="range-value"></output>
+      <input id="range" type="range" min="15" max="70" step="5"></label>
+    <label><input id="pitch" type="checkbox"> Tilt forward and back for stick up and down</label>
+    <label><input id="shake" type="checkbox"> Flick phone to do tricks (D-pad up)</label>
+    <label><input id="invert" type="checkbox"> Reverse left and right tilt</label>
+    <button id="close-settings">Done</button>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>
