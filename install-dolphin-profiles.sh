@@ -53,4 +53,4 @@ Classic/D-Pad/Left = \`Pad W\`
 Classic/D-Pad/Right = \`Pad E\`
 EOF
 done
-echo "Installed Wii Remote and GameCube profiles for 4 phones in $config/Profiles"
+echo "Installed Wii Remote and GameCube profiles for 4 devices in $config/Profiles"

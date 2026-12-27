@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve a gamepad web page and expose each connected phone as a virtual gamepad."""
+"""Serve a gamepad web page and expose each connected device as a virtual gamepad."""
 import argparse
 import asyncio
 import json
@@ -8,6 +8,8 @@ import signal
 import ssl
 import subprocess
 import time
+import unicodedata
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -36,11 +38,17 @@ BUTTONS = [
 ]
 AXIS_MAX = 32767
 NEUTRAL = (0, 0, 0)
+NOTICEABLE = AXIS_MAX * 0.05  # smaller stick changes, like a hand's tremor, aren't reported
 
 INPUT_TIMEOUT = 1.5  # seconds of silence before everything is released
-RECLAIM_AFTER = 10  # seconds a disconnected phone keeps its slot if others are waiting
+RECLAIM_AFTER = 10  # seconds a disconnected device keeps its slot if others are waiting
 ACK_INTERVAL = 0.5
 
+# Replies to a device that isn't playing. Anything above zero is its player number.
+FULL = 0
+KICKED = -1  # must match KICKED in static/app.js
+
+MAX_NAME = 24  # must match the nickname field in static/index.html
 CLIENT_ID = re.compile(r"[A-Za-z0-9]{8,64}")
 STATE = re.compile(r"(\d{1,5}),(-?\d{1,5}),(-?\d{1,5})")
 
@@ -54,13 +62,32 @@ def parse_state(text):
     return mask & ((1 << len(BUTTONS)) - 1), clamp(x), clamp(y)
 
 
+@dataclass
+class Device:
+    id: str
+    name: str
+    address: str
+    active: bool = False
+    last_seen: float = 0.0
+
+
+@dataclass(frozen=True)
+class DeviceInfo:
+    """A read-only copy of a device's details that is safe to hand to another thread."""
+
+    id: str
+    name: str
+    address: str
+    active: bool
+
+
 class Slot:
-    """One player: a virtual gamepad plus the phone currently using it."""
+    """One player: a virtual gamepad plus the device currently using it."""
 
     def __init__(self, number):
         self.number = number
         axis = AbsInfo(value=0, min=-AXIS_MAX, max=AXIS_MAX, fuzz=0, flat=0, resolution=0)
-        self.device = UInput(
+        self.gamepad = UInput(
             {e.EV_KEY: BUTTONS, e.EV_ABS: [(e.ABS_X, axis), (e.ABS_Y, axis)]},
             name=f"Phone Gamepad {number}",
             bustype=e.BUS_VIRTUAL,
@@ -68,9 +95,8 @@ class Slot:
             product=0x0001,
         )
         self.state = NEUTRAL
-        self.client = None
-        self.active = False
-        self.last_seen = 0.0
+        self.reported = NEUTRAL  # the state when input was last reported
+        self.device = None
 
     def apply(self, state):
         if state == self.state:
@@ -79,64 +105,129 @@ class Slot:
         changed = mask ^ self.state[0]
         for bit, code in enumerate(BUTTONS):
             if changed >> bit & 1:
-                self.device.write(e.EV_KEY, code, mask >> bit & 1)
-        self.device.write(e.EV_ABS, e.ABS_X, x)
-        self.device.write(e.EV_ABS, e.ABS_Y, y)
-        self.device.syn()
+                self.gamepad.write(e.EV_KEY, code, mask >> bit & 1)
+        self.gamepad.write(e.EV_ABS, e.ABS_X, x)
+        self.gamepad.write(e.EV_ABS, e.ABS_Y, y)
+        self.gamepad.syn()
         self.state = state
 
-    def disconnect(self):
+    def release(self):
         self.apply(NEUTRAL)
-        if self.active:
-            self.active = False
-            print(f"Player {self.number} disconnected", flush=True)
+        self.reported = NEUTRAL
+
+    def has_news(self):
+        """Whether a button or the stick has noticeably changed since this last said so."""
+        (mask, x, y), (old_mask, old_x, old_y) = self.state, self.reported
+        if mask == old_mask and max(abs(x - old_x), abs(y - old_y)) < NOTICEABLE:
+            return False
+        self.reported = self.state
+        return True
+
+    def assign(self, device):
+        """Give this gamepad to a device (or None), releasing whatever was held."""
+        self.release()
+        self.device = device
 
 
 class Players:
-    def __init__(self, count):
-        self.slots = [Slot(n) for n in range(1, count + 1)]
+    """Which device is which player. Only touch this from the server's event loop."""
+
+    def __init__(self, count, on_change, on_input):
+        self.slots = []
+        self.kicked = set()
+        self.on_change = on_change
+        self.on_input = on_input
+        try:
+            for number in range(1, count + 1):
+                self.slots.append(Slot(number))
+        except BaseException:
+            self.close()
+            raise
+
+    def snapshot(self):
+        """One entry per player: a DeviceInfo, or None for an empty slot."""
+        devices = [slot.device for slot in self.slots]
+        return [p and DeviceInfo(p.id, p.name, p.address, p.active) for p in devices]
+
+    def changed(self):
+        self.on_change(self.snapshot())
 
     def find(self, client):
-        return next((s for s in self.slots if s.client == client), None)
+        return next((s for s in self.slots if s.device and s.device.id == client), None)
 
-    def claim(self, client):
-        """Return the phone's slot, assigning one if needed. None when full."""
-        slot = self.find(client) or self.find(None)
+    def claim(self, client, name, address):
+        """Return the device's slot, assigning one if needed. None when full."""
+        if slot := self.find(client):
+            return slot
+        slot = next((s for s in self.slots if s.device is None), None)
         if slot is None:
             stale = [
                 s
                 for s in self.slots
-                if not s.active and time.monotonic() - s.last_seen > RECLAIM_AFTER
+                if not s.device.active and time.monotonic() - s.device.last_seen > RECLAIM_AFTER
             ]
-            slot = min(stale, key=lambda s: s.last_seen, default=None)
+            slot = min(stale, key=lambda s: s.device.last_seen, default=None)
         if slot:
-            slot.client = client
+            slot.assign(Device(client, name, address))
         return slot
 
-    def input(self, client, state):
-        """Apply a phone's state. Returns its player number, or 0 when full."""
-        slot = self.claim(client)
+    def input(self, client, name, address, state):
+        """Apply a device's state. Returns its player number, FULL or KICKED."""
+        if client in self.kicked:
+            return KICKED
+        slot = self.claim(client, name, address)
         if slot is None:
-            return 0
-        slot.last_seen = time.monotonic()
-        if not slot.active:
-            slot.active = True
-            print(f"Player {slot.number} connected", flush=True)
+            return FULL
+        device = slot.device
+        device.last_seen = time.monotonic()
+        if (device.active, device.name, device.address) != (True, name, address):
+            device.active, device.name, device.address = True, name, address
+            self.changed()
         slot.apply(state)
+        if slot.has_news():
+            self.on_input(client)
         return slot.number
+
+    def disconnect(self, client):
+        """The device went quiet. It keeps its slot so it can come back."""
+        slot = self.find(client)
+        if slot and slot.device.active:
+            slot.release()
+            slot.device.active = False
+            self.changed()
+
+    def kick(self, client):
+        """Remove a device and ignore it until its user chooses to join again."""
+        if slot := self.find(client):
+            slot.assign(None)
+            self.kicked.add(client)
+            self.changed()
+
+    def move(self, client, index):
+        """Move a device to another place in the player order, shifting the others."""
+        slot = self.find(client)
+        if slot is None or not 0 <= index < len(self.slots):
+            return
+        devices = [s.device for s in self.slots]
+        devices.insert(index, devices.pop(slot.number - 1))
+        for slot, device in zip(self.slots, devices):
+            if slot.device is not device:
+                slot.assign(device)
+        self.changed()
 
     async def watchdog(self):
         while True:
             await asyncio.sleep(0.25)
             now = time.monotonic()
             for slot in self.slots:
-                if slot.active and now - slot.last_seen > INPUT_TIMEOUT:
-                    slot.disconnect()
+                device = slot.device
+                if device and device.active and now - device.last_seen > INPUT_TIMEOUT:
+                    self.disconnect(device.id)
 
     def close(self):
         for slot in self.slots:
-            slot.disconnect()
-            slot.device.close()
+            slot.apply(NEUTRAL)
+            slot.gamepad.close()
 
 
 PLAYERS = web.AppKey("players", Players)
@@ -144,14 +235,32 @@ CONNECTIONS = web.AppKey("connections", dict)  # client id -> its newest WebSock
 
 
 def check_client(request):
-    """Reject other websites' requests and return the phone's id."""
+    """Reject other websites' requests and return the device's id."""
     origin = request.headers.get("Origin")
     if origin and urlsplit(origin).netloc != request.host:
         raise web.HTTPForbidden(text="cross-origin request")
     client = request.query.get("id", "")
     if not CLIENT_ID.fullmatch(client):
         raise web.HTTPBadRequest(text="bad client id")
+    if "join" in request.query:  # sent only after the user taps a start button
+        request.app[PLAYERS].kicked.discard(client)
     return client
+
+
+def clean_name(text):
+    """Make a nickname safe to display: one short line without control characters."""
+    joiner = "\u200d"  # invisible, but holds some emoji together
+    text = "".join(
+        c for c in " ".join(text.split()) if c == joiner or unicodedata.category(c)[0] != "C"
+    )
+    return text[:MAX_NAME].strip(" " + joiner)
+
+
+def client_name(request):
+    if name := clean_name(request.query.get("name", "")):
+        return name
+    agent = request.headers.get("User-Agent", "")
+    return next((name for name in ("iPhone", "iPad", "Android") if name in agent), "Browser")
 
 
 async def ws_handler(request):
@@ -160,6 +269,7 @@ async def ws_handler(request):
     ws = web.WebSocketResponse(max_msg_size=1024)
     await ws.prepare(request)
     connections[client] = ws
+    name = client_name(request)
     last_ack = 0.0
     try:
         async for msg in ws:
@@ -169,18 +279,20 @@ async def ws_handler(request):
                 state = parse_state(msg.data)
             except ValueError:
                 break
-            number = players.input(client, state)
+            number = players.input(client, name, request.remote, state)
+            if number == KICKED:
+                await ws.send_str(str(number))
+                break
             if time.monotonic() - last_ack > ACK_INTERVAL:
                 last_ack = time.monotonic()
                 await ws.send_str(str(number))
     except ConnectionError:
         pass
     finally:
-        # A reconnecting phone may already have replaced this socket.
+        # A reconnecting device may already have replaced this socket.
         if connections.get(client) is ws:
             del connections[client]
-            if slot := players.find(client):
-                slot.disconnect()
+            players.disconnect(client)
     return ws
 
 
@@ -191,7 +303,8 @@ async def post_handler(request):
         state = parse_state(await request.text())
     except ValueError as err:
         raise web.HTTPBadRequest(text=str(err))
-    return web.Response(text=str(request.app[PLAYERS].input(client, state)))
+    number = request.app[PLAYERS].input(client, client_name(request), request.remote, state)
+    return web.Response(text=str(number))
 
 
 async def index(_request):
@@ -233,32 +346,78 @@ def lan_addresses():
     ]
 
 
-async def main(args):
-    app = web.Application()
-    app[PLAYERS] = players = Players(args.players)
-    app[CONNECTIONS] = {}
-    app.on_response_prepare.append(no_cache)
-    app.router.add_get("/", index)
-    app.router.add_get("/ws", ws_handler)
-    app.router.add_post("/input", post_handler)
-    app.router.add_static("/static", STATIC)
+class GamepadServer:
+    """The web server and its virtual gamepads. Used by both the terminal and the GUI."""
 
-    runner = web.AppRunner(app, access_log=None, shutdown_timeout=1)
-    watchdog = asyncio.create_task(players.watchdog())
-    try:
-        await runner.setup()
+    def __init__(
+        self,
+        players=4,
+        port=8080,
+        https_port=8443,
+        on_change=lambda snapshot: None,
+        on_input=lambda client: None,
+    ):
+        self.count = players
+        self.port = port
+        self.https_port = https_port
+        # Both are called in the server's event loop.
+        self.on_change = on_change  # gets a new snapshot when devices come, go or move
+        self.on_input = on_input  # gets a client id when that device presses or moves something
+        self.players = self.runner = self.watchdog = None
+
+    async def start(self):
+        try:
+            await self._start()
+        except BaseException:
+            await self.stop()
+            raise
+
+    async def _start(self):
+        self.players = Players(self.count, self.on_change, self.on_input)
+        app = web.Application()
+        app[PLAYERS] = self.players
+        app[CONNECTIONS] = {}
+        app.on_response_prepare.append(no_cache)
+        app.router.add_get("/", index)
+        app.router.add_get("/ws", ws_handler)
+        app.router.add_post("/input", post_handler)
+        app.router.add_static("/static", STATIC)
+
+        self.runner = web.AppRunner(app, access_log=None, shutdown_timeout=1)
+        await self.runner.setup()
         tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
         tls.load_cert_chain(*ensure_cert())
-        await web.TCPSite(runner, port=args.port).start()
-        await web.TCPSite(runner, port=args.https_port, ssl_context=tls).start()
+        await web.TCPSite(self.runner, port=self.port).start()
+        await web.TCPSite(self.runner, port=self.https_port, ssl_context=tls).start()
+        self.watchdog = asyncio.create_task(self.players.watchdog())
 
-        addresses = lan_addresses()
-        if addresses:
-            url = f"http://{addresses[0]}:{args.port}"
-            segno.make(url).terminal(compact=True)
-            print(f"Scan the code or open {url}")
-            for other in addresses[1:]:
-                print(f"  also at http://{other}:{args.port}")
+    async def stop(self):
+        if self.watchdog:
+            self.watchdog.cancel()
+        if self.runner:
+            await self.runner.cleanup()
+        if self.players:
+            self.players.close()
+        self.players = self.runner = self.watchdog = None
+
+    def urls(self):
+        return [f"http://{address}:{self.port}" for address in lan_addresses()]
+
+
+def print_players(snapshot):
+    names = [f"{n}: {p.name} {p.address}" for n, p in enumerate(snapshot, 1) if p and p.active]
+    print("Players:", ", ".join(names) or "none", flush=True)
+
+
+async def main(args):
+    server = GamepadServer(args.players, args.port, args.https_port, print_players)
+    await server.start()
+    try:
+        if urls := server.urls():
+            segno.make(urls[0]).terminal(compact=True)
+            print(f"Scan the code or open {urls[0]}")
+            for other in urls[1:]:
+                print(f"  also at {other}")
         else:
             print("No Wi-Fi or Ethernet address found. Start the hotspot, then restart this.")
         print(f"{args.players} virtual gamepads ready. Ctrl+C to stop.\n", flush=True)
@@ -268,9 +427,7 @@ async def main(args):
             asyncio.get_running_loop().add_signal_handler(sig, stop.set)
         await stop.wait()
     finally:
-        watchdog.cancel()
-        await runner.cleanup()
-        players.close()
+        await server.stop()
 
 
 if __name__ == "__main__":

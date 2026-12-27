@@ -13,6 +13,9 @@
 <body>
 <main id="start">
   <h1>Wi-Fi Gamepad</h1>
+  <p id="notice" role="status" hidden></p>
+  <label id="nickname-field">Nickname
+    <input id="nickname" maxlength="24" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="done"></label>
   <button id="start-tilt" class="primary" hidden>Tilt to steer</button>
   <button id="start-touch">Thumbstick</button>
   <section id="tilt-setup" hidden>
@@ -55,7 +58,7 @@
     <label>Full tilt at <output id="range-value"></output>
       <input id="range" type="range" min="15" max="70" step="5"></label>
     <label><input id="pitch" type="checkbox"> Tilt forward and back for stick up and down</label>
-    <label><input id="shake" type="checkbox"> Flick phone to do tricks (D-pad up)</label>
+    <label><input id="shake" type="checkbox"> Flick device to do tricks (D-pad up)</label>
     <label><input id="invert" type="checkbox"> Reverse left and right tilt</label>
     <button id="close-settings">Done</button>
   </dialog>

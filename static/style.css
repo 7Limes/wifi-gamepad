@@ -11,6 +11,10 @@ button, .primary { font:inherit; color:var(--text); background:var(--panel); bor
 #start { max-width:26rem; margin:auto; padding:2rem 1.25rem; display:grid; gap:1rem; }
 #start h1 { margin:0; font-size:1.6rem; }
 #start p { margin:.75rem 0 0; color:var(--dim); }
+#start #notice { margin:0; color:var(--text); }
+#nickname-field { color:var(--dim); }
+#nickname { display:block; width:100%; margin-top:.35rem; padding:.8rem 1rem; font:inherit; color:var(--text);
+  background:var(--panel); border:1px solid var(--line); border-radius:10px; }
 #start button, #start .primary { display:block; width:100%; padding:1rem; text-align:center;
   text-decoration:none; font-weight:600; font-size:1.1rem; border-radius:10px; }
 .primary { background:var(--accent) !important; color:#06201c !important; border-color:transparent; }

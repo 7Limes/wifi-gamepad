@@ -6,6 +6,7 @@ const BUTTONS = ["a", "b", "x", "y", "z", "l", "r", "start", "up", "down", "left
 const AXIS_MAX = 32767;
 const TILT_DEADZONE = 2; // degrees
 const SHAKE_THRESHOLD = 14; // m/s², gravity excluded
+const KICKED = -1; // must match KICKED in server.py
 const HEARTBEAT_MS = 250;
 const RESUME_STEERING_MS = 400;
 
@@ -18,12 +19,57 @@ const settings = { range: 35, pitch: false, shake: false, invert: false };
 try { Object.assign(settings, JSON.parse(localStorage.settings || "{}")); } catch {}
 const saveSettings = () => { localStorage.settings = JSON.stringify(settings); };
 
-// The id keeps a phone on the same player slot. It is handed over in the URL when
+// The id keeps a device on the same player slot. It is handed over in the URL when
 // moving from http to https, because those pages don't share storage.
 const validId = (id) => /^[A-Za-z0-9]{8,64}$/.test(id || "");
 const clientId = [params.get("id"), localStorage.clientId].find(validId)
   || Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
 localStorage.clientId = clientId;
+
+// ---- Nickname ----
+// Browsers don't reveal the name people give their device. The best starting point is the
+// model, which only some Android browsers share, or else the kind of device.
+async function deviceName() {
+  try {
+    const { model } = await navigator.userAgentData.getHighEntropyValues(["model"]);
+    if (model) return model;
+  } catch {}
+  const agent = navigator.userAgent;
+  if (/iPhone/.test(agent)) return "iPhone";
+  // iPads claim to be Macs, but Macs don't have touchscreens.
+  if (/iPad/.test(agent) || (/Macintosh/.test(agent) && navigator.maxTouchPoints > 1)) return "iPad";
+  return /Android/.test(agent) ? "Android" : "Computer";
+}
+
+// Only a name the user typed is saved. Like the id, it is handed over in the URL, then
+// removed from there so that reloading doesn't undo a later change.
+if (params.has("name")) {
+  localStorage.nickname = params.get("name");
+  params.delete("name");
+  history.replaceState(null, "", `?${params}`);
+}
+let generatedName = "";
+const nickname = () => $("nickname").value.trim() || generatedName;
+
+function updateSecureLink() {
+  const link = new URLSearchParams({ id: clientId });
+  if (localStorage.nickname) link.set("name", localStorage.nickname);
+  $("secure-link").href = `https://${location.hostname}:${HTTPS_PORT}/?${link}`;
+}
+
+$("nickname").value = localStorage.nickname || "";
+deviceName().then((name) => {
+  generatedName = name.slice(0, $("nickname").maxLength);
+  $("nickname").placeholder = generatedName;
+  if (!$("nickname").value && document.activeElement !== $("nickname")) $("nickname").value = generatedName;
+});
+$("nickname").oninput = () => {
+  const typed = $("nickname").value.trim();
+  if (typed && typed !== generatedName) localStorage.nickname = typed;
+  else delete localStorage.nickname;
+  updateSecureLink();
+};
+$("nickname").onkeydown = (event) => { if (event.key === "Enter") event.target.blur(); };
 
 // ---- Input state ----
 let tilt = false, tiltX = 0, tiltY = 0, stickX = 0, stickY = 0;
@@ -59,7 +105,15 @@ function currentState() {
 // ---- Connection: WebSocket, or POST requests where the browser refuses it ----
 let ws = null, mode = "none", lastSent = "", lastSentAt = 0, lastReply = 0, posting = false;
 
+// "join" tells the server the user asked to play, which lets a removed device back in.
+// Automatic reconnects leave it out.
+let playing = false, joining = false, ticker = null;
+const query = () => `?${new URLSearchParams({ id: clientId, name: nickname(), ...(joining && { join: 1 }) })}`;
+
 function showPlayer(number) {
+  if (!playing) return;
+  if (number === KICKED) return leave("You were disconnected from the laptop.");
+  joining = false;
   lastReply = performance.now();
   $("player").textContent = number > 0 ? `Player ${number}` : "All slots taken";
   $("player").classList.toggle("bad", number <= 0);
@@ -71,6 +125,7 @@ function showOffline() {
 }
 
 function connect() {
+  if (!playing) return;
   mode = "connecting";
   if (params.get("transport") === "post") return startPosting();
   const scheme = location.protocol === "https:" ? "wss" : "ws";
@@ -80,11 +135,12 @@ function connect() {
     done = true;
     clearTimeout(timer);
     ws = null;
+    if (!playing) return;
     if (opened) { showOffline(); mode = "none"; setTimeout(connect, 500); }
     else startPosting();
   };
   const timer = setTimeout(() => { finish(); socket?.close(); }, 4000);
-  try { socket = new WebSocket(`${scheme}://${location.host}/ws?id=${clientId}`); }
+  try { socket = new WebSocket(`${scheme}://${location.host}/ws${query()}`); }
   catch { return finish(); }
   socket.onopen = () => {
     if (done) return socket.close();
@@ -106,10 +162,11 @@ async function post(state) {
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), 2000);
   try {
-    const reply = await fetch(`/input?id=${clientId}`, { method: "POST", body: state, signal: abort.signal });
+    const reply = await fetch(`/input${query()}`, { method: "POST", body: state, signal: abort.signal });
     if (!reply.ok) throw new Error(reply.status);
     showPlayer(Number(await reply.text()));
   } catch {
+    if (!playing) return;
     showOffline();
     mode = "none";
     setTimeout(connect, 1000);
@@ -136,7 +193,7 @@ function send(force = false) {
 function tick() {
   const now = performance.now();
   updateMenuMode();
-  // Phones can leave a dead socket looking open after sleeping.
+  // Devices can leave a dead socket looking open after sleeping.
   if (mode === "ws" && now - lastReply > 3000) { const old = ws; old.drop(); old.close(); return; }
   send(now - lastSentAt > HEARTBEAT_MS);
 }
@@ -280,10 +337,10 @@ function onOrientation({ beta, gamma }) {
   gotOrientation = true;
   if (!tilt) return;
   const rad = Math.PI / 180;
-  // Which way is up, in the phone's own axes (x right, y toward the top edge).
+  // Which way is up, in the device's own axes (x right, y toward the top edge).
   const upX = -Math.cos(beta * rad) * Math.sin(gamma * rad);
   const upY = Math.sin(beta * rad);
-  // How far the pad's right-hand side dips below level. This works whether the phone
+  // How far the pad's right-hand side dips below level. This works whether the device
   // is held upright like a wheel or lying flat.
   const held = heldAngle * rad;
   const rise = Math.cos(held) * upX - Math.sin(held) * upY;
@@ -291,7 +348,7 @@ function onOrientation({ beta, gamma }) {
   tiltX = tiltAmount(degrees);
 
   if (settings.pitch) {
-    // Lean of the pad's top edge: 0 lying flat, 90 upright. On its side the phone has no
+    // Lean of the pad's top edge: 0 lying flat, 90 upright. On its side the device has no
     // meaningful lean, so keep the last value there.
     const lift = Math.sin(held) * upX + Math.cos(held) * upY;
     const facing = Math.cos(beta * rad) * Math.cos(gamma * rad);
@@ -336,7 +393,7 @@ function toast(text) {
   toastTimer = setTimeout(() => { $("toast").hidden = true; }, 5000);
 }
 
-/** Make the phone's current forward/back lean the centre position. */
+/** Make the device's current forward/back lean the centre position. */
 function recenter() {
   levelPitch = null;
   tiltY = 0;
@@ -366,14 +423,15 @@ async function enableTilt(permission) {
   setTimeout(() => {
     if (!tilt || gotOrientation) return;
     setTilt(false);
-    toast(granted ? "This phone isn't sending motion data."
+    toast(granted ? "This device isn't sending motion data."
       : "Motion access was denied. Close this tab, reopen it, and allow motion.");
   }, 2000);
 }
 
 // ---- Start ----
+let wakeLock = null;
 async function keepAwake() {
-  try { await navigator.wakeLock?.request("screen"); } catch {}
+  try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
 }
 
 async function lockLandscape() {
@@ -392,6 +450,7 @@ async function start(withTilt) {
   keepAwake();
   await locked;
   $("start").hidden = true;
+  $("notice").hidden = true;
   stage.hidden = false;
   document.body.classList.add("playing");
   scrollTo(0, 0);
@@ -401,9 +460,28 @@ async function start(withTilt) {
   const landscape = type ? type.startsWith("landscape") : innerWidth > innerHeight;
   heldAngle = mod360(screenAngle() + (landscape ? 0 : 90));
   setTilt(false);
+  playing = joining = true;
   connect();
-  setInterval(tick, 50);
+  ticker = setInterval(tick, 50);
   if (withTilt) enableTilt(permission);
+}
+
+/** Stop playing and go back to the start screen. */
+function leave(message) {
+  playing = false;
+  mode = "none";
+  clearInterval(ticker);
+  ws?.close();
+  setGasLock(false);
+  setTilt(false);
+  $("settings").close();
+  stage.hidden = true;
+  document.body.classList.remove("playing");
+  $("notice").textContent = message;
+  $("notice").hidden = false;
+  $("start").hidden = false;
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  wakeLock?.release().catch(() => {});
 }
 
 addEventListener("resize", () => { if (!stage.hidden) { layout(); releaseAll(); } });
@@ -423,7 +501,7 @@ function setGasLock(on) {
 $("toggle-tilt").onclick = () => { if (tilt) setTilt(false); else enableTilt(requestMotion()); };
 $("toggle-gas").onclick = () => setGasLock(!gasLock);
 $("open-settings").onclick = () => $("settings").show();
-// Settings are often changed with the phone held differently, so recentre afterwards.
+// Settings are often changed with the device held differently, so recentre afterwards.
 $("close-settings").onclick = () => { $("settings").close(); recenter(); };
 $("recenter").onclick = recenter;
 $("range").value = settings.range;
@@ -441,6 +519,6 @@ for (const name of ["pitch", "shake", "invert"]) {
 $("start-tilt").hidden = !isSecureContext;
 $("tilt-setup").hidden = isSecureContext;
 $("iphone-tip").hidden = !/iPhone/.test(navigator.userAgent);
-$("secure-link").href = `https://${location.hostname}:${HTTPS_PORT}/?id=${clientId}`;
+updateSecureLink();
 $("start-tilt").onclick = () => start(true);
 $("start-touch").onclick = () => start(false);

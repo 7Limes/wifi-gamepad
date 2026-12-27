@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: ./hotspot.sh start|stop
 # Starting replaces this laptop's current Wi-Fi connection until you stop it.
-# BAND=bg ./hotspot.sh start   uses 2.4 GHz if a phone can't see the 5 GHz network.
+# BAND=bg ./hotspot.sh start   uses 2.4 GHz if a device can't see the 5 GHz network.
 set -euo pipefail
 cd "$(dirname "$0")"
 name=wifi-gamepad
@@ -28,7 +28,7 @@ case "${1:-}" in
     psk=$(nmcli -s -g 802-11-wireless-security.psk connection show "$name")
     uv run python -c 'import segno, sys; segno.make(f"WIFI:T:WPA;S:{sys.argv[1]};P:{sys.argv[2]};;").terminal(compact=True)' "$ssid" "$psk"
     echo "Network: $ssid   Password: $psk"
-    echo "Scan to join, then run: uv run server.py"
+    echo "Scan to join, then run: uv run gui.py"
     ;;
   stop)
     nmcli connection down "$name"
