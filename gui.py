@@ -6,6 +6,7 @@ import io
 import signal
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import segno
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
@@ -15,7 +16,9 @@ from PySide6.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMessageBox,
@@ -28,6 +31,7 @@ from PySide6.QtWidgets import (
 
 from shiboken6 import isValid
 
+import hotspot
 from server import GamepadServer
 
 PLAYER_COUNT = 4
@@ -102,6 +106,193 @@ class ServerThread(QObject):
     def _if_running(self, method, *args):
         if self.server.players:
             getattr(self.server.players, method)(*args)
+
+
+class HotspotThread(QObject):
+    """Runs hotspot commands one at a time on their own thread, since they can take a while."""
+
+    status_read = Signal(object)  # hotspot.Status
+    failed = Signal(str)
+    finished = Signal()  # a command from run() is done, whether or not it worked
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._hotspot = hotspot.Hotspot()
+        self._executor = ThreadPoolExecutor(1, "hotspot")
+
+    def refresh(self):
+        self._executor.submit(self._read_status)
+
+    def run(self, method, *args):
+        self._executor.submit(self._run, method, args)
+
+    def _run(self, method, args):
+        try:
+            getattr(self._hotspot, method)(*args)
+        except hotspot.HotspotError as error:
+            self.failed.emit(str(error))
+        self._read_status()
+        self.finished.emit()
+
+    def _read_status(self):
+        try:
+            status = self._hotspot.status()
+        except hotspot.HotspotError:
+            status = hotspot.Status()  # NetworkManager isn't running
+        self.status_read.emit(status)
+
+    def finish(self):
+        """Wait for everything that was asked for."""
+        self._executor.shutdown()
+
+
+def qr_pixmap(code, scale):
+    image = io.BytesIO()
+    code.save(image, kind="png", scale=scale, border=3)
+    pixmap = QPixmap()
+    pixmap.loadFromData(image.getvalue())
+    return pixmap
+
+
+class HotspotPanel(QWidget):
+    """Turns the hotspot on and off, and shows how to join it."""
+
+    changed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.status = hotspot.Status()
+        self.busy = False
+        self.started_here = False
+
+        self.label = QLabel()
+        self.password = QPushButton("Password…")
+        self.password.clicked.connect(self.change_password)
+        self.toggle = QPushButton()
+        self.toggle.setMinimumWidth(130)
+        self.toggle.clicked.connect(self.toggle_hotspot)
+        top = QHBoxLayout()
+        top.addWidget(self.label, 1)
+        top.addWidget(self.password)
+        top.addWidget(self.toggle)
+
+        self.qr = QLabel()
+        self.details = QLabel()
+        self.details.setWordWrap(True)
+        self.details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.join = QWidget()
+        join = QHBoxLayout(self.join)
+        join.setContentsMargins(0, 0, 0, 0)
+        join.setSpacing(16)
+        join.addWidget(self.qr)
+        join.addWidget(self.details, 1)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+        layout.addLayout(top)
+        layout.addWidget(self.join)
+
+        self.thread = HotspotThread(self)
+        self.thread.status_read.connect(self.on_status)
+        self.thread.failed.connect(self.on_failed)
+        self.thread.finished.connect(self.on_finished)
+        self.show_status()
+        # The hotspot can also be changed from hotspot.sh or the system's network menu.
+        self.timer = QTimer(self, interval=3000)
+        self.timer.timeout.connect(self.thread.refresh)
+        if hotspot.supported():
+            self.thread.refresh()
+            self.timer.start()
+        else:
+            self.hide()
+
+    def toggle_hotspot(self):
+        if self.status.active:
+            self.started_here = False
+            self.run("Turning off, then reconnecting Wi-Fi…", "stop")
+        elif self.status.wired or self.confirm_going_offline():
+            self.started_here = True
+            self.run("Turning on…", "start")
+
+    def confirm_going_offline(self):
+        box = QMessageBox(
+            QMessageBox.Icon.Warning,
+            "Turn on hotspot",
+            "This laptop will lose its internet connection.",
+            parent=self,
+        )
+        box.setInformativeText(
+            "The hotspot takes over the Wi-Fi adapter. Your normal Wi-Fi reconnects when you turn "
+            "the hotspot off or close this window."
+        )
+        turn_on = box.addButton("Turn on hotspot", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(turn_on)
+        box.exec()
+        return box.clickedButton() is turn_on
+
+    def change_password(self):
+        prompt = "Hotspot password (8 to 63 characters):"
+        if self.status.active:
+            prompt = "The hotspot will restart, and devices will have to join again.\n\n" + prompt
+        password = self.status.password
+        while True:
+            password, accepted = QInputDialog.getText(
+                self, "Hotspot password", prompt, QLineEdit.EchoMode.Normal, password
+            )
+            if not accepted or password == self.status.password:
+                return
+            if hotspot.PASSWORD.fullmatch(password):
+                break
+            QMessageBox.warning(self, "Hotspot password", hotspot.PASSWORD_RULES)
+        self.run("Changing the password…", "set_password", password)
+
+    def run(self, message, method, *args):
+        self.busy = True
+        self.label.setText(message)
+        self.toggle.setEnabled(False)
+        self.password.setEnabled(False)
+        self.thread.run(method, *args)
+
+    def on_status(self, status):
+        changed, self.status = status != self.status, status
+        if changed and not self.busy:
+            self.show_status()
+
+    def on_failed(self, message):
+        QMessageBox.critical(self, "Hotspot", f"That didn't work.\n\n{message}")
+
+    def on_finished(self):
+        self.busy = False
+        self.show_status()
+
+    def show_status(self):
+        status = self.status
+        if not status.available:
+            self.label.setText("Hotspot needs a Wi-Fi adapter")
+        else:
+            self.label.setText("Hotspot is on" if status.active else "Hotspot is off")
+        self.toggle.setText("Turn off hotspot" if status.active else "Turn on hotspot")
+        self.toggle.setEnabled(status.available)
+        self.password.setEnabled(status.available)
+        self.join.setVisible(status.active)
+        if status.active:
+            self.qr.setPixmap(qr_pixmap(hotspot.join_code(status), 4))
+            self.details.setText(
+                "Scan to join the hotspot, or connect to<br>"
+                f"<b>{html.escape(status.ssid)}</b><br><br>Password<br>"
+                f"<b style='white-space: pre-wrap'>{html.escape(status.password)}</b>"
+            )
+        self.changed.emit()
+
+    def close_down(self):
+        """Put Wi-Fi back if this window turned the hotspot on, and wait until that's done."""
+        self.timer.stop()
+        self.thread.failed.disconnect()  # it may already be off, and nobody is left to tell
+        if self.started_here:
+            self.thread.run("stop")
+        self.thread.finish()
 
 
 class InputLight(QWidget):
@@ -258,12 +449,20 @@ class MainWindow(QWidget):
         join.addWidget(self.qr)
         join.addWidget(self.address, 1)
 
+        self.hotspot = HotspotPanel()
+        line = QFrame()
+        line.setFrameShape(QFrame.Shape.HLine)
+        line.setFrameShadow(QFrame.Shadow.Sunken)
+        line.setVisible(hotspot.supported())
+
         self.players = PlayerList()
         self.hint = QLabel("Drag a device to change which player it is.")
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
+        layout.addWidget(self.hotspot)
+        layout.addWidget(line)
         layout.addLayout(top)
         layout.addWidget(self.join)
         layout.addWidget(self.players)
@@ -284,6 +483,7 @@ class MainWindow(QWidget):
         self.address_timer = QTimer(self, interval=3000)
         self.address_timer.timeout.connect(self.update_address)
         self.on_stopped()
+        self.hotspot.changed.connect(self.on_hotspot_changed)
 
     def toggle_server(self):
         self.toggle.setEnabled(False)
@@ -312,32 +512,44 @@ class MainWindow(QWidget):
         self.toggle.setEnabled(True)
         self.join.hide()
         self.players.set_players([None] * PLAYER_COUNT)
-        self.adjustSize()
+        self.shrink()
+
+    def shrink(self):
+        # Wait for the layout to notice what was hidden, or the old size is used.
+        QTimer.singleShot(0, self.adjustSize)
+
+    def on_hotspot_changed(self):
+        if self.running:
+            self.update_address()
+        self.shrink()
 
     def on_failed(self, message):
         QMessageBox.critical(self, "Wi-Fi Gamepad", f"The server couldn't run.\n\n{message}")
 
     def update_address(self):
-        urls = self.server.server.urls()
+        status = self.hotspot.status
+        # Devices on the hotspot can only be counted on to reach its own address, so show it first.
+        urls = sorted(
+            self.server.server.urls(),
+            key=lambda url: not (status.active and url.startswith(f"http://{status.address}:")),
+        )
         if urls == self.urls:
             return
         self.urls = urls
         self.qr.setVisible(bool(urls))
         if not urls:
-            self.address.setText("This laptop isn't on a network. Start the hotspot or join Wi-Fi.")
+            self.address.setText("This laptop isn't on a network. Turn on the hotspot or join Wi-Fi.")
             return
-        image = io.BytesIO()
-        segno.make(urls[0]).save(image, kind="png", scale=5, border=3)
-        pixmap = QPixmap()
-        pixmap.loadFromData(image.getvalue())
-        self.qr.setPixmap(pixmap)
+        self.qr.setPixmap(qr_pixmap(segno.make(urls[0]), 5))
         text = f"Scan with a device on the same Wi-Fi, or open<br><b>{urls[0]}</b>"
         if urls[1:]:
             text += "<br><br>Also at<br>" + "<br>".join(urls[1:])
         self.address.setText(text)
 
     def closeEvent(self, event):
+        self.hide()  # reconnecting Wi-Fi can take a few seconds
         self.server.stop_and_wait()
+        self.hotspot.close_down()
         event.accept()
 
 

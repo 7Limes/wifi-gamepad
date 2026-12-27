@@ -31,10 +31,16 @@ so nothing needs changing in Dolphin. Mario Kart Wii doesn't allow that during a
 ## Playing
 
 ```sh
-./hotspot.sh start     # skip this if the devices share your normal Wi-Fi
-uv run gui.py          # click Start server before opening Dolphin
-./hotspot.sh stop      # reconnects your normal Wi-Fi
+uv run gui.py
 ```
+
+1. Click **Turn on hotspot**, or skip this if the devices share your normal Wi-Fi. Scan the code to
+   join it.
+2. Click **Start server** before opening Dolphin. Scan its code to open the gamepad.
+
+The hotspot takes over the Wi-Fi adapter, so the laptop has no internet while it runs unless it's on
+Ethernet. Turning it off, or closing the window, reconnects your normal Wi-Fi. **Password…** changes
+the hotspot's password; devices that saved the old one may have to forget the network first.
 
 Each device can set a nickname on its start page, which is shown in the window. Reload the page to
 change it later.
@@ -42,11 +48,9 @@ change it later.
 The light on each row blinks when that device presses a button or moves its stick.
 
 In the window, drag a device to change which player it is, or click its ✕ to disconnect it. A
-disconnected device stays out until its user taps a start button again. To run without a window, use
-`uv run server.py`.
+disconnected device stays out until its user taps a start button again.
 
-Scan the first code to join the hotspot and the second to open the gamepad. The hotspot takes
-over the Wi-Fi adapter, so the laptop has no internet while it runs unless it's on Ethernet.
+To run without a window, use `./hotspot.sh start`, `uv run server.py` and `./hotspot.sh stop`.
 
 ## Device tips
 
@@ -64,7 +68,8 @@ over the Wi-Fi adapter, so the laptop has no internet while it runs unless it's 
   back*. Center is however you were holding the device when you closed Settings; tap **Recenter** to
   reset it.
 - In the Wii Remote layout, **Motion** sends the device's real tilt and shakes. It also needs the secure page.
-- Can't see the hotspot? Try 2.4 GHz: `BAND=bg ./hotspot.sh start`
+- Can't see the hotspot? Turn it off, then run `BAND=bg ./hotspot.sh start` to switch it to 2.4 GHz. The window
+  keeps using that until you run it with `BAND=a`.
 
 A device that locks or loses signal has its buttons released within 1.5 seconds, and it gets the same
 player number when it returns. After 10 seconds its slot can go to a new device if all are taken.
